@@ -1,0 +1,6 @@
+{
+  "name": "Discord Support Hub",
+  "description": "A real-time dashboard for managing Discord support requests and ticket queues from your bot.",
+  "requestFramePermissions": [],
+  "majorCapabilities": []
+}
