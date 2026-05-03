@@ -113,7 +113,7 @@ export default function App() {
       if (data.success) {
         setBotStatus(data.status);
       } else {
-        alert('خطأ: ' + (data.error || 'فشل الاتصال بالخادم'));
+        alert(`${data.error}\n\nTechnical Detail: ${data.detail || 'None'}`);
       }
     } catch (e) {
       alert('حدث خطأ غير متوقع أثناء محاولة تشغيل البوت');
@@ -130,6 +130,18 @@ export default function App() {
     });
     const data = await res.json();
     if (data.success) alert('تم حفظ الإعدادات بنجاح!');
+  };
+
+  const triggerSetup = async () => {
+    if (!config.statusLogChannelId) return alert('يرجى تحديد معرف روم حالة الدعم أولاً');
+    const res = await fetch('/api/trigger-setup', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ channelId: config.statusLogChannelId })
+    });
+    const data = await res.json();
+    if (data.success) alert('تم إرسال رسالة التحكم إلى القناة المحددة!');
+    else alert('خطأ: ' + data.error);
   };
 
   return (
@@ -396,12 +408,19 @@ export default function App() {
                 </div>
               </div>
 
-              <div className="pt-4">
+              <div className="pt-4 space-y-3">
                 <button 
                   onClick={saveConfig}
                   className="w-full bg-indigo-600 hover:bg-indigo-500 text-white font-bold py-4 rounded-2xl transition-all shadow-lg shadow-indigo-500/20 active:scale-[0.98] text-sm"
                 >
                   حفظ وتطبيق الإعدادات
+                </button>
+                <button 
+                  onClick={triggerSetup}
+                  disabled={!botStatus.running}
+                  className="w-full bg-zinc-800 hover:bg-zinc-700 text-zinc-300 font-bold py-3 rounded-2xl transition-all border border-zinc-700 active:scale-[0.98] text-xs disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  إرسال رسالة التحكم (Setup Message)
                 </button>
               </div>
             </div>

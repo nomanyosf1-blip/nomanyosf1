@@ -47,6 +47,15 @@ const io = new Server(httpServer, {
 app.use(cors());
 app.use(express.json());
 
+app.use((req, res, next) => {
+  console.log(`${req.method} ${req.url}`);
+  next();
+});
+
+app.get("/health", (req, res) => {
+  res.send("Server is alive");
+});
+
 // --- Persistence Layer ---
 const CONFIG_PATH = path.join(process.cwd(), 'config.json');
 let botConfig = {
@@ -216,7 +225,7 @@ async function setupDiscordBot(tokenToUse?: string) {
   const token = tokenToUse || botConfig.token;
   if (!token) {
     console.warn("No token provided. Bot disabled.");
-    return false;
+    return { success: false, error: "لم يتم توفير توكن البوت." };
   }
 
   // Clear existing client if any
@@ -224,228 +233,250 @@ async function setupDiscordBot(tokenToUse?: string) {
     try { discordClient.destroy(); } catch (e) {}
   }
 
-  discordClient = new Client({
-    intents: [
-      GatewayIntentBits.Guilds,
-      GatewayIntentBits.GuildMessages,
-      GatewayIntentBits.MessageContent,
-      GatewayIntentBits.GuildVoiceStates,
-    ],
-  });
+  const intentsWithPrivileged = [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.MessageContent,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildMembers
+  ];
 
-  const client = discordClient;
+  const intentsMinimal = [
+    GatewayIntentBits.Guilds,
+    GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildVoiceStates,
+  ];
 
-  client.once(Events.ClientReady, (readyClient) => {
-    console.log(`Ready! Logged in as ${readyClient.user.tag}`);
-    setTimeout(() => ensureBotInVoice(), 2000);
-  });
+  async function tryLogin(intents: GatewayIntentBits[]) {
+    const client = new Client({ intents });
+    
+    client.once(Events.ClientReady, (readyClient) => {
+      console.log(`Ready! Logged in as ${readyClient.user.tag}`);
+      setTimeout(() => ensureBotInVoice(), 2000);
+    });
 
-  client.on(Events.VoiceStateUpdate, (oldState, newState) => {
-    if (!botConfig.voiceChannelId || !botConfig.guildId) return;
-
-    const userId = newState.member?.id;
-    const user = newState.member?.user;
-    if (!userId || !user || user.bot) return;
-
-    // User joined the waiting room
-    if (newState.channelId === botConfig.voiceChannelId && oldState.channelId !== botConfig.voiceChannelId) {
-      console.log(`${user.username} joined waiting room.`);
-      
-      if (!IS_SUPPORT_OPEN) {
-        user.send('⚠️ نعتذر، قسم الدعم مغلق حالياً. يرجى المحاولة في وقت لاحق.').catch(() => {});
-        return;
-      }
-
-      const lastTime = userLastTicketTime.get(userId) || 0;
-      const now = Date.now();
-      if (now - lastTime < botConfig.cooldown * 1000) {
-        const remaining = Math.ceil((botConfig.cooldown * 1000 - (now - lastTime)) / 1000);
-        user.send(`⚠️ يرجى الانتظار **${remaining}** ثانية قبل فتح تذكرة جديدة.`).catch(() => {});
-        return;
-      }
-      userLastTicketTime.set(userId, now);
-
-      const ticketId = `voice-${userId}-${Date.now().toString(36)}`; 
-      const ticket: SupportTicket = {
-        id: ticketId,
-        userId,
-        username: user.username,
-        channelId: newState.channelId,
-        subject: 'Joined Voice Waiting Room',
-        status: 'waiting',
-        type: 'voice',
-        createdAt: Date.now(),
-        updatedAt: Date.now(),
-      };
-      
-      tickets.push(ticket);
-      io.emit('ticketCreated', ticket);
-      sendSupportEmbed(user, ticket.id);
-
-      const dmEmbed = new EmbedBuilder()
-        .setColor(0xFFA500)
-        .setTitle('🚨 | تأكيد طلب الدعم')
-        .setDescription(`مرحباً بك <@${user.id}>، لقد تم استلام طلبك وبانتظار الموظف.\nنشكرك على صبرك.`)
-        .setTimestamp();
-
-      const dmRow = new ActionRowBuilder<ButtonBuilder>()
-        .addComponents(
-          new ButtonBuilder()
-            .setCustomId(`notify:${ticket.id}`)
-            .setLabel('تنبيه الإدارة')
-            .setEmoji('🔔')
-            .setStyle(ButtonStyle.Primary),
-        );
-
-      user.send({ embeds: [dmEmbed], components: [dmRow] }).catch(() => {});
-      playWelcomeMessage(botConfig.voiceChannelId, botConfig.guildId, user.username);
-    }
-
-    if (oldState.channelId === botConfig.voiceChannelId && newState.channelId !== botConfig.voiceChannelId) {
-      tickets.forEach(t => {
-        if (t.userId === userId && t.type === 'voice' && t.status === 'waiting') {
-          t.status = 'resolved';
-          t.updatedAt = Date.now();
-          io.emit('ticketUpdated', t);
-        }
-      });
-    }
-  });
-
-  client.on(Events.InteractionCreate, async (interaction) => {
-    if (interaction.isButton()) {
-      const [action, targetId] = interaction.customId.split(':');
-
-      if (action === 'status') {
-        IS_SUPPORT_OPEN = (targetId === 'open');
+    client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+      if (!botConfig.voiceChannelId || !botConfig.guildId) return;
+  
+      const userId = newState.member?.id;
+      const user = newState.member?.user;
+      if (!userId || !user || user.bot) return;
+  
+      // User joined the waiting room
+      if (newState.channelId === botConfig.voiceChannelId && oldState.channelId !== botConfig.voiceChannelId) {
+        console.log(`${user.username} joined waiting room.`);
         
-        if (botConfig.statusLogChannelId) {
-          const logChannel = client.channels.cache.get(botConfig.statusLogChannelId) as TextChannel;
-          if (logChannel) {
-            const statusEmbed = new EmbedBuilder()
-              .setTitle(IS_SUPPORT_OPEN ? '✅ تم فتح الدعم الفني' : '❌ تم إغلاق الدعم الفني')
-              .setDescription(IS_SUPPORT_OPEN ? 'يمكن للأعضاء الآن طلب الدعم الصوتي.' : 'تم إيقاف استقبال الطلبات حالياً.')
-              .setImage(IS_SUPPORT_OPEN ? botConfig.statusOpenImage : botConfig.statusClosedImage)
-              .setColor(IS_SUPPORT_OPEN ? 0x2ECC71 : 0xE74C3C)
-              .setTimestamp();
-            await logChannel.send({ embeds: [statusEmbed] }).catch(() => {});
-          }
+        if (!IS_SUPPORT_OPEN) {
+          user.send('⚠️ نعتذر، قسم الدعم مغلق حالياً. يرجى المحاولة في وقت لاحق.').catch(() => {});
+          return;
         }
-
-        const embed = new EmbedBuilder()
-          .setTitle('⚙️ لوحة التحكم في حالة الدعم')
-          .setDescription(`الحالة الحالية: **${IS_SUPPORT_OPEN ? '🟢 مفتوح' : '🔴 مغلق'}**\n\nإضغط على الأزرار أدناه لتغيير حالة استقبال طلبات الدعم.`)
-          .setColor(IS_SUPPORT_OPEN ? 0x2ECC71 : 0xE74C3C)
+  
+        const lastTime = userLastTicketTime.get(userId) || 0;
+        const now = Date.now();
+        if (now - lastTime < botConfig.cooldown * 1000) {
+          const remaining = Math.ceil((botConfig.cooldown * 1000 - (now - lastTime)) / 1000);
+          user.send(`⚠️ يرجى الانتظار **${remaining}** ثانية قبل فتح تذكرة جديدة.`).catch(() => {});
+          return;
+        }
+        userLastTicketTime.set(userId, now);
+  
+        const ticketId = `voice-${userId}-${Date.now().toString(36)}`; 
+        const ticket: SupportTicket = {
+          id: ticketId,
+          userId,
+          username: user.username,
+          channelId: newState.channelId,
+          subject: 'Joined Voice Waiting Room',
+          status: 'waiting',
+          type: 'voice',
+          createdAt: Date.now(),
+          updatedAt: Date.now(),
+        };
+        
+        tickets.push(ticket);
+        io.emit('ticketCreated', ticket);
+        sendSupportEmbed(user, ticket.id);
+  
+        const dmEmbed = new EmbedBuilder()
+          .setColor(0xFFA500)
+          .setTitle('🚨 | تأكيد طلب الدعم')
+          .setDescription(`مرحباً بك <@${user.id}>، لقد تم استلام طلبك وبانتظار الموظف.\nنشكرك على صبرك.`)
           .setTimestamp();
-        const row = new ActionRowBuilder<ButtonBuilder>()
+  
+        const dmRow = new ActionRowBuilder<ButtonBuilder>()
           .addComponents(
-            new ButtonBuilder().setCustomId('status:open').setLabel('فتح الدعم').setEmoji('🔓').setStyle(ButtonStyle.Success).setDisabled(IS_SUPPORT_OPEN),
-            new ButtonBuilder().setCustomId('status:close').setLabel('إغلاق الدعم').setEmoji('🔒').setStyle(ButtonStyle.Danger).setDisabled(!IS_SUPPORT_OPEN),
+            new ButtonBuilder()
+              .setCustomId(`notify:${ticket.id}`)
+              .setLabel('تنبيه الإدارة')
+              .setEmoji('🔔')
+              .setStyle(ButtonStyle.Primary),
           );
-        return await interaction.update({ embeds: [embed], components: [row] });
+  
+        user.send({ embeds: [dmEmbed], components: [dmRow] }).catch(() => {});
+        playWelcomeMessage(botConfig.voiceChannelId, botConfig.guildId, user.username);
       }
-
-      const ticketId = targetId;
-      const ticket = tickets.find(t => t.id === ticketId);
-      if (!ticket) return interaction.reply({ content: '❌ انتهت صلاحية هذه الجلسة.', ephemeral: true });
-
-      if (action === 'notify') {
-        const targetChannel = botConfig.privateAlertChannelId || botConfig.logChannelId;
-        await sendSupportEmbed(interaction.user, ticket.id, targetChannel);
-        return interaction.reply({ content: '✅ تم تنبيه الإدارة بنجاح!', ephemeral: true });
+  
+      if (oldState.channelId === botConfig.voiceChannelId && newState.channelId !== botConfig.voiceChannelId) {
+        tickets.forEach(t => {
+          if (t.userId === userId && t.type === 'voice' && t.status === 'waiting') {
+            t.status = 'resolved';
+            t.updatedAt = Date.now();
+            io.emit('ticketUpdated', t);
+          }
+        });
       }
-
-      if (action === 'claim') {
-        if (ticket.status !== 'waiting') return interaction.reply({ content: 'تم قبول هذا الطلب بالفعل.', ephemeral: true });
-
-        const guild = await client.guilds.fetch(botConfig.guildId);
-        const staffMember = await guild?.members.fetch(interaction.user.id);
-        const staffVoiceChannel = staffMember?.voice.channel;
-
-        if (!staffVoiceChannel) return interaction.reply({ content: '❌ يجب أن تكون في قناة صوتية.', ephemeral: true });
-        
-        if (botConfig.supportCategoryId && staffVoiceChannel.parentId !== botConfig.supportCategoryId) {
-          return interaction.reply({ 
-            content: '❌ | يجب أن تكون في إحدى قنوات الدعم الصوتي لتقديم المساعدة.', 
-            ephemeral: true 
-          });
-        }
-
-        ticket.status = 'in-progress';
-        ticket.updatedAt = Date.now();
-        io.emit('ticketUpdated', ticket);
-
-        try {
-          const userMember = await guild?.members.fetch(ticket.userId);
-          if (userMember?.voice.channel) await userMember.voice.setChannel(staffVoiceChannel.id);
-        } catch (e) {}
-        
-        const embed = EmbedBuilder.from(interaction.message.embeds[0])
-          .setColor(0x3498DB)
-          .setFields(
-            { name: '⌛ | وقت الطلب : رقم التذكرة', value: `\`${ticket.id}\` | <t:${Math.floor(ticket.createdAt / 1000)}:t>`, inline: false },
-            { name: '🚦 | الحالة', value: `🔵 | تحت التنفيذ بواسطة <@${interaction.user.id}>`, inline: false }
-          );
-        const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-          new ButtonBuilder().setCustomId(`resolve:${ticketId}`).setLabel('إنهاء الجلسة').setEmoji('🏁').setStyle(ButtonStyle.Danger),
-        );
-        await interaction.update({ embeds: [embed], components: [row] });
-      } else if (action === 'resolve') {
-        ticket.status = 'resolved';
-        ticket.updatedAt = Date.now();
-        io.emit('ticketUpdated', ticket);
-
-        if (botConfig.resolvedVoiceChannelId) {
-          try {
-            const guild = await client.guilds.fetch(botConfig.guildId);
-            const userMember = await guild?.members.fetch(ticket.userId);
-            if (userMember?.voice.channel) {
-              await userMember.voice.setChannel(botConfig.resolvedVoiceChannelId);
+    });
+  
+    client.on(Events.InteractionCreate, async (interaction) => {
+      if (interaction.isButton()) {
+        const [action, targetId] = interaction.customId.split(':');
+  
+        if (action === 'status') {
+          IS_SUPPORT_OPEN = (targetId === 'open');
+          
+          if (botConfig.statusLogChannelId) {
+            const logChannel = client.channels.cache.get(botConfig.statusLogChannelId) as TextChannel;
+            if (logChannel) {
+              const statusEmbed = new EmbedBuilder()
+                .setTitle(IS_SUPPORT_OPEN ? '✅ تم فتح الدعم الفني' : '❌ تم إغلاق الدعم الفني')
+                .setDescription(IS_SUPPORT_OPEN ? 'يمكن للأعضاء الآن طلب الدعم الصوتي.' : 'تم إيقاف استقبال الطلبات حالياً.')
+                .setImage(IS_SUPPORT_OPEN ? botConfig.statusOpenImage : botConfig.statusClosedImage)
+                .setColor(IS_SUPPORT_OPEN ? 0x2ECC71 : 0xE74C3C)
+                .setTimestamp();
+              await logChannel.send({ embeds: [statusEmbed] }).catch(() => {});
             }
-          } catch (e) {}
+          }
+  
+          const embed = new EmbedBuilder()
+            .setTitle('⚙️ لوحة التحكم في حالة الدعم')
+            .setDescription(`الحالة الحالية: **${IS_SUPPORT_OPEN ? '🟢 مفتوح' : '🔴 مغلق'}**\n\nإضغط على الأزرار أدناه لتغيير حالة استقبال طلبات الدعم.`)
+            .setColor(IS_SUPPORT_OPEN ? 0x2ECC71 : 0xE74C3C)
+            .setTimestamp();
+          const row = new ActionRowBuilder<ButtonBuilder>()
+            .addComponents(
+              new ButtonBuilder().setCustomId('status:open').setLabel('فتح الدعم').setEmoji('🔓').setStyle(ButtonStyle.Success).setDisabled(IS_SUPPORT_OPEN),
+              new ButtonBuilder().setCustomId('status:close').setLabel('إغلاق الدعم').setEmoji('🔒').setStyle(ButtonStyle.Danger).setDisabled(!IS_SUPPORT_OPEN),
+            );
+          return await interaction.update({ embeds: [embed], components: [row] });
         }
-
-        const embed = EmbedBuilder.from(interaction.message.embeds[0])
-          .setColor(0x2ECC71)
-          .setFields(
-            { name: '⌛ | وقت الطلب : رقم التذكرة', value: `\`${ticket.id}\` | <t:${Math.floor(ticket.createdAt / 1000)}:t>`, inline: false },
-            { name: '🚦 | الحالة', value: `✅ | تم حل الطلب بواسطة <@${interaction.user.id}>`, inline: false }
+  
+        const ticketId = targetId;
+        const ticket = tickets.find(t => t.id === ticketId);
+        if (!ticket) return interaction.reply({ content: '❌ انتهت صلاحية هذه الجلسة.', ephemeral: true });
+  
+        if (action === 'notify') {
+          const targetChannel = botConfig.privateAlertChannelId || botConfig.logChannelId;
+          await sendSupportEmbed(interaction.user, ticket.id, targetChannel);
+          return interaction.reply({ content: '✅ تم تنبيه الإدارة بنجاح!', ephemeral: true });
+        }
+  
+        if (action === 'claim') {
+          if (ticket.status !== 'waiting') return interaction.reply({ content: 'تم قبول هذا الطلب بالفعل.', ephemeral: true });
+  
+          const guild = await client.guilds.fetch(botConfig.guildId);
+          const staffMember = await guild?.members.fetch(interaction.user.id);
+          const staffVoiceChannel = staffMember?.voice.channel;
+  
+          if (!staffVoiceChannel) return interaction.reply({ content: '❌ يجب أن تكون في قناة صوتية.', ephemeral: true });
+          
+          if (botConfig.supportCategoryId && staffVoiceChannel.parentId !== botConfig.supportCategoryId) {
+            return interaction.reply({ 
+              content: '❌ | يجب أن تكون في إحدى قنوات الدعم الصوتي لتقديم المساعدة.', 
+              ephemeral: true 
+            });
+          }
+  
+          ticket.status = 'in-progress';
+          ticket.updatedAt = Date.now();
+          io.emit('ticketUpdated', ticket);
+  
+          try {
+            const userMember = await guild?.members.fetch(ticket.userId);
+            if (userMember?.voice.channel) await userMember.voice.setChannel(staffVoiceChannel.id);
+          } catch (e) {}
+          
+          const embed = EmbedBuilder.from(interaction.message.embeds[0])
+            .setColor(0x3498DB)
+            .setFields(
+              { name: '⌛ | وقت الطلب : رقم التذكرة', value: `\`${ticket.id}\` | <t:${Math.floor(ticket.createdAt / 1000)}:t>`, inline: false },
+              { name: '🚦 | الحالة', value: `🔵 | تحت التنفيذ بواسطة <@${interaction.user.id}>`, inline: false }
+            );
+          const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
+            new ButtonBuilder().setCustomId(`resolve:${ticketId}`).setLabel('إنهاء الجلسة').setEmoji('🏁').setStyle(ButtonStyle.Danger),
           );
-        await interaction.update({ embeds: [embed], components: [] });
+          await interaction.update({ embeds: [embed], components: [row] });
+        } else if (action === 'resolve') {
+          ticket.status = 'resolved';
+          ticket.updatedAt = Date.now();
+          io.emit('ticketUpdated', ticket);
+  
+          if (botConfig.resolvedVoiceChannelId) {
+            try {
+              const guild = await client.guilds.fetch(botConfig.guildId);
+              const userMember = await guild?.members.fetch(ticket.userId);
+              if (userMember?.voice.channel) {
+                await userMember.voice.setChannel(botConfig.resolvedVoiceChannelId);
+              }
+            } catch (e) {}
+          }
+  
+          const embed = EmbedBuilder.from(interaction.message.embeds[0])
+            .setColor(0x2ECC71)
+            .setFields(
+              { name: '⌛ | وقت الطلب : رقم التذكرة', value: `\`${ticket.id}\` | <t:${Math.floor(ticket.createdAt / 1000)}:t>`, inline: false },
+              { name: '🚦 | الحالة', value: `✅ | تم حل الطلب بواسطة <@${interaction.user.id}>`, inline: false }
+            );
+          await interaction.update({ embeds: [embed], components: [] });
+        }
       }
-    }
-  });
+    });
+  
+    client.on(Events.MessageCreate, async (message) => {
+      // Note: This requires MessageContent intent
+      if (message.content === '!setup-status' && message.member?.permissions.has(PermissionFlagsBits.Administrator)) {
+        await sendAdminControlPanel(message.channelId);
+        await message.delete().catch(() => {});
+      }
+    });
 
-  client.on(Events.MessageCreate, async (message) => {
-    if (message.content === '!setup-status' && message.member?.permissions.has(PermissionFlagsBits.Administrator)) {
-      await sendAdminControlPanel(message.channelId);
-      await message.delete().catch(() => {});
-    }
-  });
+    await client.login(token);
+    discordClient = client;
+    return client;
+  }
 
   try {
+    try {
+      console.log('Attempting login with all intents...');
+      await tryLogin(intentsWithPrivileged);
+    } catch (error: any) {
+      const msg = error.message || String(error);
+      if (error.code === 'DISALLOWED_INTENTS' || msg.includes('disallowed intents') || msg.includes('INTENTS_MISSING')) {
+        console.warn('Privileged intents disallowed. Retrying with minimal intents...');
+        if (discordClient) {
+          try { discordClient.destroy(); } catch (e) {}
+          discordClient = null;
+        }
+        await tryLogin(intentsMinimal);
+        console.log('Login successful with minimal intents.');
+      } else {
+        throw error;
+      }
+    }
+
     const commands = [
       new SlashCommandBuilder().setName('support').setDescription('Create a support request').addStringOption(opt => opt.setName('subject').setDescription('Reason').setRequired(true))
     ].map(c => c.toJSON());
     
-    // Test login first and catch DISALLOWED_INTENTS or other errors
-    try {
-      await client.login(token);
-    } catch (loginError: any) {
-      console.error('Login error detail:', loginError);
-      if (loginError.code === 'DISALLOWED_INTENTS') {
-        throw new Error('INTENTS_MISSING');
+    // Try to register commands but don't crash if it fails
+    if (botConfig.clientId && botConfig.guildId && discordClient) {
+      try {
+        console.log('Registering commands with REST...');
+        const rest = new REST({ version: '10' }).setToken(token);
+        await rest.put(Routes.applicationGuildCommands(botConfig.clientId, botConfig.guildId), { body: commands });
+        console.log('Commands registered successfully.');
+      } catch (restError: any) {
+        console.warn('REST Command Registration failed, but bot is logged in:', restError);
       }
-      if (loginError.message?.includes('An invalid token was provided')) {
-        throw new Error('INVALID_TOKEN');
-      }
-      throw loginError;
-    }
-
-    const rest = new REST({ version: '10' }).setToken(token);
-    if (botConfig.clientId && botConfig.guildId) {
-      console.log('Registering commands with REST...');
-      await rest.put(Routes.applicationGuildCommands(botConfig.clientId, botConfig.guildId), { body: commands });
     }
     
     return { success: true };
@@ -457,13 +488,19 @@ async function setupDiscordBot(tokenToUse?: string) {
     }
     
     let userFriendlyError = 'فشل تسجيل الدخول لأسباب فنية.';
-    if (error.message === 'INTENTS_MISSING') {
-      userFriendlyError = 'يجب تفعيل خيارات Intents (خاصة Message Content Intent) من لوحة تحكم ديسكورد.';
-    } else if (error.message === 'INVALID_TOKEN') {
+    let technicalDetail = error.message || String(error);
+
+    if (error.code === 'DISALLOWED_INTENTS' || technicalDetail.includes('disallowed intents')) {
+      userFriendlyError = 'يجب تفعيل خيارات Intents (Message Content Intent) من لوحة تحكم ديسكورد (Bot Section).';
+    } else if (error.message === 'INVALID_TOKEN' || technicalDetail.includes('An invalid token was provided')) {
       userFriendlyError = 'التوكن المدخل غير صحيح. تأكد من نسخه بشكل كامل.';
+    } else if (technicalDetail.includes('not authorized')) {
+      userFriendlyError = 'خطأ في الصلاحيات: تأكد من Client ID و Guild ID بشكل صحيح.';
+    } else {
+      userFriendlyError = `فشل الاتصال: ${technicalDetail}`;
     }
     
-    return { success: false, error: userFriendlyError };
+    return { success: false, error: userFriendlyError, detail: technicalDetail };
   }
 }
 
@@ -513,6 +550,22 @@ app.post("/api/config", (req, res) => {
   botConfig = { ...botConfig, ...req.body };
   saveConfig();
   res.json({ success: true });
+});
+
+app.post("/api/trigger-setup", async (req, res) => {
+  if (!discordClient || !discordClient.isReady()) {
+    return res.status(400).json({ success: false, error: 'البوت غير متصل حالياً' });
+  }
+
+  const { channelId } = req.body;
+  if (!channelId) return res.status(400).json({ success: false, error: 'يجب تحديد معرف القناة' });
+
+  try {
+    await sendAdminControlPanel(channelId);
+    res.json({ success: true });
+  } catch (error: any) {
+    res.status(500).json({ success: false, error: error.message });
+  }
 });
 
 app.post("/api/start-bot", async (req, res) => {
