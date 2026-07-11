@@ -1,0 +1,103 @@
+[
+  {
+    "id": "bot-helper-1",
+    "name": "Astro Helper",
+    "avatar": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=60&ixlib=rb-4.0.3",
+    "token": "MTExOTg3NjU0MzIxMDk4NzY1NA.G1A2B3.C4D5E6F7G8H9I0J1K2L3M4N5O6P",
+    "prefix": "!",
+    "status": "online",
+    "env": {
+      "WELCOME_CHANNEL": "general",
+      "ADMIN_ROLE": "Mod",
+      "COLOR_ACCENT": "#4F46E5"
+    },
+    "files": {
+      "index.js": "/**\n * Astro Helper - Main Discord Bot Entry File\n * Built with discord.js v14\n */\n\nconst { Client, GatewayIntentBits } = require('discord.js');\nconst client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });\nconst commands = require('./commands.js');\n\nclient.on('ready', () => {\n  console.log(`Logged in as ${client.user.tag}!`);\n  client.user.setActivity('Helping Discord Server!', { type: 'PLAYING' });\n});\n\nclient.on('messageCreate', async (message) => {\n  // Ignore bots\n  if (message.author.bot) return;\n\n  const prefix = process.env.PREFIX || '!';\n  if (!message.content.startsWith(prefix)) return;\n\n  const args = message.content.slice(prefix.length).trim().split(/ +/);\n  const commandName = args.shift().toLowerCase();\n\n  console.log(`[DISCORD] Executed command: ${commandName} by ${message.author.username}`);\n\n  if (commands[commandName]) {\n    try {\n      await commands[commandName](message, args);\n    } catch (error) {\n      console.error(`[ERROR] Failed to run command: ${commandName}`, error);\n      message.reply('Sorry, there was an error executing that command!');\n    }\n  } else {\n    message.reply(`Unknown command! Try typing `${prefix}help` to see what I can do!`);\n  }\n});\n\nclient.login(process.env.DISCORD_TOKEN);",
+      "commands.js": "/**\n * Bot Command Handler\n */\n\nmodule.exports = {\n  ping: async (message, args) => {\n    const pings = ['🏓 Pong!', 'Calculating delay...'];\n    const reply = await message.reply(pings[0]);\n    console.log('[BOT] Command ping executed');\n  },\n\n  help: async (message, args) => {\n    const helpText = `**Available Commands:**\n• `!ping` - Check bot latency\n• `!server` - Show server information\n• `!ai [question]` - Ask the bot's built-in brain\n• `!avatar` - View user avatar`;\n    await message.reply(helpText);\n  },\n\n  server: async (message, args) => {\n    await message.reply(`🏰 **Server Name:** Galactic Empire\\n👥 **Members:** 13,337\\n⚡ **Region:** Global`);\n  },\n\n  ai: async (message, args) => {\n    if (!args.length) {\n      return message.reply('Please provide a prompt! E.g. `!ai explain black holes`');\n    }\n    await message.reply('Thinking... 🧠');\n  }\n};",
+      "package.json": "{\n  \"name\": \"astro-helper\",\n  \"version\": \"1.0.0\",\n  \"main\": \"index.js\",\n  \"dependencies\": {\n    \"discord.js\": \"^14.14.1\"\n  }\n}",
+      ".env": "DISCORD_TOKEN=MTExOTg3NjU0MzIxMDk4NzY1NA.G1A2B3.C4D5E6F7G8H9I0J1K2L3M4N5O6P\nPREFIX=!\nPORT=8080"
+    },
+    "logs": [
+      {
+        "timestamp": "2026-07-11T01:39:42.966Z",
+        "type": "info",
+        "text": "Booting Discord Bot container..."
+      },
+      {
+        "timestamp": "2026-07-11T01:39:52.967Z",
+        "type": "success",
+        "text": "Dependencies successfully installed from package.json"
+      },
+      {
+        "timestamp": "2026-07-11T01:40:02.967Z",
+        "type": "info",
+        "text": "Loaded environment variables from .env"
+      },
+      {
+        "timestamp": "2026-07-11T01:40:12.967Z",
+        "type": "discord",
+        "text": "[DISCORD] Connecting to Discord Gateway..."
+      },
+      {
+        "timestamp": "2026-07-11T01:40:22.967Z",
+        "type": "success",
+        "text": "[DISCORD] Ready! Logged in as Astro Helper#1337"
+      },
+      {
+        "timestamp": "2026-07-11T02:09:42.967Z",
+        "type": "info",
+        "text": "[SYSTEM] Memory footprint stable at 42.4 MB (0.84% allocations)"
+      },
+      {
+        "timestamp": "2026-07-11T02:24:42.967Z",
+        "type": "discord",
+        "text": "[DISCORD] Heartbeat acknowledged (24ms)"
+      },
+      {
+        "timestamp": "2026-07-11T02:53:54.423Z",
+        "type": "info",
+        "text": "[SYSTEM] Garbage collection executed successfully"
+      }
+    ],
+    "sandboxMessages": [
+      {
+        "id": "msg-1",
+        "author": "Noman",
+        "avatar": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100&auto=format&fit=crop&q=60",
+        "content": "!ping",
+        "timestamp": "2026-07-11T02:37:42.967Z",
+        "isBot": false
+      },
+      {
+        "id": "msg-2",
+        "author": "Astro Helper",
+        "avatar": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=60",
+        "content": "🏓 Pong!",
+        "timestamp": "2026-07-11T02:37:43.467Z",
+        "isBot": true
+      },
+      {
+        "id": "msg-3",
+        "author": "Noman",
+        "avatar": "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100&auto=format&fit=crop&q=60",
+        "content": "!help",
+        "timestamp": "2026-07-11T02:38:42.967Z",
+        "isBot": false
+      },
+      {
+        "id": "msg-4",
+        "author": "Astro Helper",
+        "avatar": "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=60",
+        "content": "**Available Commands:**\n• `!ping` - Check bot latency\n• `!server` - Show server information\n• `!ai [question]` - Ask the bot's built-in brain\n• `!avatar` - View user avatar",
+        "timestamp": "2026-07-11T02:38:43.467Z",
+        "isBot": true
+      }
+    ],
+    "stats": {
+      "cpu": 1.154664257395145,
+      "memory": 42.49259192010959,
+      "uptime": 3640,
+      "ping": 25
+    }
+  }
+]

@@ -1,6 +1,8 @@
 {
-  "name": "Discord Support Hub",
-  "description": "A real-time dashboard for managing Discord support requests and ticket queues from your bot.",
+  "name": "Discord Bot Hosting Dashboard",
+  "description": "A high-performance Discord Bot hosting dashboard with an interactive code editor, real-time terminals, server resource monitors, and AI-powered debuggers.",
   "requestFramePermissions": [],
-  "majorCapabilities": []
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
 }

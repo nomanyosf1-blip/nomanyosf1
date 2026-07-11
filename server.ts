@@ -1,608 +1,800 @@
 import express from "express";
-import { createServer } from "http";
-import { Server } from "socket.io";
-import { createServer as createViteServer } from "vite";
 import path from "path";
-import cors from "cors";
-import { 
-  Client, 
-  GatewayIntentBits, 
-  Events, 
-  REST, 
-  Routes, 
-  SlashCommandBuilder,
-  TextChannel,
-  PermissionFlagsBits,
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  ComponentType
-} from "discord.js";
-import { 
-  joinVoiceChannel, 
-  createAudioPlayer, 
-  createAudioResource, 
-  AudioPlayerStatus,
-  VoiceConnectionStatus,
-  getVoiceConnection,
-  NoSubscriberBehavior,
-  StreamType,
-  entersState
-} from "@discordjs/voice";
-import * as googleTTS from 'google-tts-api';
-import fs from 'fs';
-import { SupportTicket } from "./src/types";
+import fs from "fs";
+import { createServer as createViteServer } from "vite";
+import { GoogleGenAI, Type } from "@google/genai";
+import dotenv from "dotenv";
 
-const PORT = 3000;
+dotenv.config();
+
 const app = express();
-const httpServer = createServer(app);
-const io = new Server(httpServer, {
-  cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
-  }
-});
+const PORT = 3000;
 
-app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: "15mb" }));
+app.use(express.urlencoded({ limit: "15mb", extended: true }));
 
-app.use((req, res, next) => {
-  console.log(`${req.method} ${req.url}`);
-  next();
-});
-
-app.get("/health", (req, res) => {
-  res.send("Server is alive");
-});
-
-// --- Persistence Layer ---
-const CONFIG_PATH = path.join(process.cwd(), 'config.json');
-let botConfig = {
-  token: process.env.DISCORD_TOKEN || '',
-  clientId: process.env.DISCORD_CLIENT_ID || '',
-  guildId: process.env.DISCORD_GUILD_ID || '',
-  voiceChannelId: process.env.VOICE_WAITING_CHANNEL_ID || '',
-  logChannelId: process.env.DISCORD_LOG_CHANNEL_ID || '',
-  staffRoleId: process.env.STAFF_ROLE_ID || '',
-  statusLogChannelId: process.env.SUPPORT_STATUS_LOG_CHANNEL_ID || '',
-  supportCategoryId: process.env.SUPPORT_CATEGORY_ID || '',
-  resolvedVoiceChannelId: process.env.RESOLVED_VOICE_CHANNEL_ID || '',
-  privateAlertChannelId: process.env.PRIVATE_ALERT_CHANNEL_ID || '',
-  statusOpenImage: process.env.STATUS_OPEN_IMAGE || 'https://raw.githubusercontent.com/username/repo/main/open.png',
-  statusClosedImage: process.env.STATUS_CLOSED_IMAGE || 'https://raw.githubusercontent.com/username/repo/main/closed.png',
-  cooldown: 30
-};
-
-function loadConfig() {
-  if (fs.existsSync(CONFIG_PATH)) {
-    try {
-      const data = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8'));
-      botConfig = { ...botConfig, ...data };
-    } catch (e) {
-      console.error('Error loading config:', e);
+// Initialize Gemini API client
+let ai: GoogleGenAI | null = null;
+if (process.env.GEMINI_API_KEY) {
+  ai = new GoogleGenAI({
+    apiKey: process.env.GEMINI_API_KEY,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      }
     }
+  });
+}
+
+// Simple local JSON database path for bot data persistence
+const DB_PATH = path.join(process.cwd(), "bots_db.json");
+
+interface BotFile {
+  name: string;
+  content: string;
+}
+
+interface BotLog {
+  timestamp: string;
+  type: "info" | "warn" | "error" | "success" | "discord";
+  text: string;
+}
+
+interface SandboxMessage {
+  id: string;
+  author: string;
+  avatar: string;
+  content: string;
+  timestamp: string;
+  isBot: boolean;
+}
+
+interface Bot {
+  id: string;
+  name: string;
+  avatar: string; // URL or local designation
+  token: string;
+  prefix: string;
+  status: "online" | "offline" | "error";
+  env: Record<string, string>;
+  files: Record<string, string>;
+  logs: BotLog[];
+  sandboxMessages: SandboxMessage[];
+  stats: {
+    cpu: number;
+    memory: number;
+    uptime: number;
+    ping: number;
+  };
+}
+
+// Initial seed bots if DB file doesn't exist
+const DEFAULT_BOTS: Bot[] = [
+  {
+    id: "bot-helper-1",
+    name: "Astro Helper",
+    avatar: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=60&ixlib=rb-4.0.3",
+    token: "MTExOTg3NjU0MzIxMDk4NzY1NA.G1A2B3.C4D5E6F7G8H9I0J1K2L3M4N5O6P",
+    prefix: "!",
+    status: "online",
+    env: {
+      "WELCOME_CHANNEL": "general",
+      "ADMIN_ROLE": "Mod",
+      "COLOR_ACCENT": "#4F46E5"
+    },
+    files: {
+      "index.js": `/**
+ * Astro Helper - Main Discord Bot Entry File
+ * Built with discord.js v14
+ */
+
+const { Client, GatewayIntentBits } = require('discord.js');
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
+const commands = require('./commands.js');
+
+client.on('ready', () => {
+  console.log(\`Logged in as \${client.user.tag}!\`);
+  client.user.setActivity('Helping Discord Server!', { type: 'PLAYING' });
+});
+
+client.on('messageCreate', async (message) => {
+  // Ignore bots
+  if (message.author.bot) return;
+
+  const prefix = process.env.PREFIX || '!';
+  if (!message.content.startsWith(prefix)) return;
+
+  const args = message.content.slice(prefix.length).trim().split(/ +/);
+  const commandName = args.shift().toLowerCase();
+
+  console.log(\`[DISCORD] Executed command: \${commandName} by \${message.author.username}\`);
+
+  if (commands[commandName]) {
+    try {
+      await commands[commandName](message, args);
+    } catch (error) {
+      console.error(\`[ERROR] Failed to run command: \${commandName}\`, error);
+      message.reply('Sorry, there was an error executing that command!');
+    }
+  } else {
+    message.reply(\`Unknown command! Try typing \`\${prefix}help\` to see what I can do!\`);
   }
-}
+});
 
-function saveConfig() {
-  fs.writeFileSync(CONFIG_PATH, JSON.stringify(botConfig, null, 2));
-}
+client.login(process.env.DISCORD_TOKEN);`,
+      "commands.js": `/**
+ * Bot Command Handler
+ */
 
-loadConfig();
-
-// In-memory store for demo
-let tickets: SupportTicket[] = [];
-
-// --- Discord Bot Setup ---
-let IS_SUPPORT_OPEN = true;
-const userLastTicketTime = new Map<string, number>();
-let discordClient: Client | null = null;
-const audioPlayer = createAudioPlayer({
-  behaviors: {
-    noSubscriber: NoSubscriberBehavior.Play,
+module.exports = {
+  ping: async (message, args) => {
+    const pings = ['🏓 Pong!', 'Calculating delay...'];
+    const reply = await message.reply(pings[0]);
+    console.log('[BOT] Command ping executed');
   },
-});
 
-async function sendSupportEmbed(user: any, ticketId: string, channelId: string | undefined = botConfig.logChannelId) {
-  if (!discordClient || !channelId) return;
-  const channel = discordClient.channels.cache.get(channelId) as TextChannel;
-  if (!channel) return;
+  help: async (message, args) => {
+    const helpText = \`**Available Commands:**
+• \`!ping\` - Check bot latency
+• \`!server\` - Show server information
+• \`!ai [question]\` - Ask the bot's built-in brain
+• \`!avatar\` - View user avatar\`;
+    await message.reply(helpText);
+  },
 
-  const embed = new EmbedBuilder()
-    .setColor(0xFFA500)
-    .setTitle('🚨 | طلب دعم صوتي جديد!')
-    .setDescription(`العضو <@${user.id}> ينتظر المساعدة.`)
-    .addFields(
-      { name: '⌛ | وقت الطلب : رقم التذكرة', value: `\`${ticketId}\` | <t:${Math.floor(Date.now() / 1000)}:t>`, inline: false },
-      { name: '🚦 | الحالة', value: '⌛ | في الانتظار', inline: false }
-    )
-    .setTimestamp();
+  server: async (message, args) => {
+    await message.reply(\`🏰 **Server Name:** Galactic Empire\\n👥 **Members:** 13,337\\n⚡ **Region:** Global\`);
+  },
 
-  const row = new ActionRowBuilder<ButtonBuilder>()
-    .addComponents(
-      new ButtonBuilder()
-        .setCustomId(`claim:${ticketId}`)
-        .setLabel('اقبل الطلب')
-        .setEmoji('🤝')
-        .setStyle(ButtonStyle.Success),
-    );
+  ai: async (message, args) => {
+    if (!args.length) {
+      return message.reply('Please provide a prompt! E.g. \`!ai explain black holes\`');
+    }
+    await message.reply('Thinking... 🧠');
+  }
+};`,
+      "package.json": `{
+  "name": "astro-helper",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "discord.js": "^14.14.1"
+  }
+}`,
+      ".env": `DISCORD_TOKEN=MTExOTg3NjU0MzIxMDk4NzY1NA.G1A2B3.C4D5E6F7G8H9I0J1K2L3M4N5O6P
+PREFIX=!
+PORT=8080`
+    },
+    logs: [
+      { timestamp: new Date(Date.now() - 3600000).toISOString(), type: "info", text: "Booting Discord Bot container..." },
+      { timestamp: new Date(Date.now() - 3590000).toISOString(), type: "success", text: "Dependencies successfully installed from package.json" },
+      { timestamp: new Date(Date.now() - 3580000).toISOString(), type: "info", text: "Loaded environment variables from .env" },
+      { timestamp: new Date(Date.now() - 3570000).toISOString(), type: "discord", text: "[DISCORD] Connecting to Discord Gateway..." },
+      { timestamp: new Date(Date.now() - 3560000).toISOString(), type: "success", text: "[DISCORD] Ready! Logged in as Astro Helper#1337" },
+      { timestamp: new Date(Date.now() - 1800000).toISOString(), type: "info", text: "[SYSTEM] Memory footprint stable at 42.4 MB (0.84% allocations)" },
+      { timestamp: new Date(Date.now() - 900000).toISOString(), type: "discord", text: "[DISCORD] Heartbeat acknowledged (24ms)" }
+    ],
+    sandboxMessages: [
+      { id: "msg-1", author: "Noman", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100&auto=format&fit=crop&q=60", content: "!ping", timestamp: new Date(Date.now() - 120000).toISOString(), isBot: false },
+      { id: "msg-2", author: "Astro Helper", avatar: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=60", content: "🏓 Pong!", timestamp: new Date(Date.now() - 119500).toISOString(), isBot: true },
+      { id: "msg-3", author: "Noman", avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100&auto=format&fit=crop&q=60", content: "!help", timestamp: new Date(Date.now() - 60000).toISOString(), isBot: false },
+      { id: "msg-4", author: "Astro Helper", avatar: "https://images.unsplash.com/photo-1618005182384-a83a8bd57fbe?w=150&auto=format&fit=crop&q=60", content: "**Available Commands:**\n• `!ping` - Check bot latency\n• `!server` - Show server information\n• `!ai [question]` - Ask the bot's built-in brain\n• `!avatar` - View user avatar", timestamp: new Date(Date.now() - 59500).toISOString(), isBot: true }
+    ],
+    stats: {
+      cpu: 1.4,
+      memory: 42.4,
+      uptime: 3600,
+      ping: 24
+    }
+  }
+];
 
-  await channel.send({ embeds: [embed], components: [row] });
-}
-
-async function sendAdminControlPanel(channelId: string) {
-  if (!discordClient) return;
-  const channel = discordClient.channels.cache.get(channelId) as TextChannel;
-  if (!channel) return;
-
-  const embed = new EmbedBuilder()
-    .setTitle('⚙️ لوحة التحكم في حالة الدعم')
-    .setDescription(`الحالة الحالية: **${IS_SUPPORT_OPEN ? '🟢 مفتوح' : '🔴 مغلق'}**\n\nإضغط على الأزرار أدناه لتغيير حالة استقبال طلبات الدعم.`)
-    .setColor(IS_SUPPORT_OPEN ? 0x2ECC71 : 0xE74C3C)
-    .setTimestamp();
-
-  const row = new ActionRowBuilder<ButtonBuilder>()
-    .addComponents(
-      new ButtonBuilder()
-        .setCustomId('status:open')
-        .setLabel('فتح الدعم')
-        .setEmoji('🔓')
-        .setStyle(ButtonStyle.Success)
-        .setDisabled(IS_SUPPORT_OPEN),
-      new ButtonBuilder()
-        .setCustomId('status:close')
-        .setLabel('إغلاق الدعم')
-        .setEmoji('🔒')
-        .setStyle(ButtonStyle.Danger)
-        .setDisabled(!IS_SUPPORT_OPEN),
-    );
-
-  await channel.send({ embeds: [embed], components: [row] });
-}
-
-async function playWelcomeMessage(channelId: string, guildId: string, username: string) {
+// Load bots database from file or use defaults
+function loadBots(): Bot[] {
   try {
-    // Generate TTS URL for welcoming the user in Arabic
-    const text = `أهلاً بك يا ${username}، بانتظار الدعم الفني، يرجى الانتظار`;
-    const url = googleTTS.getAudioUrl(text, {
-      lang: 'ar',
-      slow: false,
-      host: 'https://translate.google.com',
-    });
-
-    const resource = createAudioResource(url, {
-      inputType: StreamType.Arbitrary,
-    });
-
-    audioPlayer.play(resource);
-
-    const connection = joinVoiceChannel({
-      channelId: channelId,
-      guildId: guildId,
-      adapterCreator: (discordClient?.guilds.cache.get(guildId) as any).voiceAdapterCreator,
-    });
-
-    connection.subscribe(audioPlayer);
+    if (fs.existsSync(DB_PATH)) {
+      const data = fs.readFileSync(DB_PATH, "utf-8");
+      return JSON.parse(data);
+    }
   } catch (error) {
-    console.error('Error playing welcome message:', error);
+    console.error("Failed to load bots database file, reverting to defaults", error);
   }
+  // Write default bots to file initially
+  saveBots(DEFAULT_BOTS);
+  return DEFAULT_BOTS;
 }
 
-async function ensureBotInVoice() {
-  if (!discordClient || !botConfig.voiceChannelId || !botConfig.guildId) return;
-
-  const guild = discordClient.guilds.cache.get(botConfig.guildId);
-  if (!guild) return;
-
-  const connection = getVoiceConnection(botConfig.guildId);
-  if (!connection || connection.state.status === VoiceConnectionStatus.Disconnected) {
-    console.log('Bot joining voice channel...');
-    const voiceConnection = joinVoiceChannel({
-      channelId: botConfig.voiceChannelId,
-      guildId: botConfig.guildId,
-      adapterCreator: (guild as any).voiceAdapterCreator,
-    });
-
-    voiceConnection.on(VoiceConnectionStatus.Disconnected, async () => {
-      try {
-        await Promise.race([
-          entersState(voiceConnection, VoiceConnectionStatus.Signalling, 5_000),
-          entersState(voiceConnection, VoiceConnectionStatus.Connecting, 5_000),
-        ]);
-        // Seems to be reconnecting to a new channel - ignore
-      } catch (error) {
-        // Seems to be a real disconnect which should not be ignored
-        voiceConnection.destroy();
-        setTimeout(() => ensureBotInVoice(), 5000);
-      }
-    });
-  }
-}
-
-// setupDiscordBot follows...
-async function setupDiscordBot(tokenToUse?: string) {
-  const token = tokenToUse || botConfig.token;
-  if (!token) {
-    console.warn("No token provided. Bot disabled.");
-    return { success: false, error: "لم يتم توفير توكن البوت." };
-  }
-
-  // Clear existing client if any
-  if (discordClient) {
-    try { discordClient.destroy(); } catch (e) {}
-  }
-
-  const intentsWithPrivileged = [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.MessageContent,
-    GatewayIntentBits.GuildVoiceStates,
-    GatewayIntentBits.GuildMembers
-  ];
-
-  const intentsMinimal = [
-    GatewayIntentBits.Guilds,
-    GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.GuildVoiceStates,
-  ];
-
-  async function tryLogin(intents: GatewayIntentBits[]) {
-    const client = new Client({ intents });
-    
-    client.once(Events.ClientReady, (readyClient) => {
-      console.log(`Ready! Logged in as ${readyClient.user.tag}`);
-      setTimeout(() => ensureBotInVoice(), 2000);
-    });
-
-    client.on(Events.VoiceStateUpdate, (oldState, newState) => {
-      if (!botConfig.voiceChannelId || !botConfig.guildId) return;
-  
-      const userId = newState.member?.id;
-      const user = newState.member?.user;
-      if (!userId || !user || user.bot) return;
-  
-      // User joined the waiting room
-      if (newState.channelId === botConfig.voiceChannelId && oldState.channelId !== botConfig.voiceChannelId) {
-        console.log(`${user.username} joined waiting room.`);
-        
-        if (!IS_SUPPORT_OPEN) {
-          user.send('⚠️ نعتذر، قسم الدعم مغلق حالياً. يرجى المحاولة في وقت لاحق.').catch(() => {});
-          return;
-        }
-  
-        const lastTime = userLastTicketTime.get(userId) || 0;
-        const now = Date.now();
-        if (now - lastTime < botConfig.cooldown * 1000) {
-          const remaining = Math.ceil((botConfig.cooldown * 1000 - (now - lastTime)) / 1000);
-          user.send(`⚠️ يرجى الانتظار **${remaining}** ثانية قبل فتح تذكرة جديدة.`).catch(() => {});
-          return;
-        }
-        userLastTicketTime.set(userId, now);
-  
-        const ticketId = `voice-${userId}-${Date.now().toString(36)}`; 
-        const ticket: SupportTicket = {
-          id: ticketId,
-          userId,
-          username: user.username,
-          channelId: newState.channelId,
-          subject: 'Joined Voice Waiting Room',
-          status: 'waiting',
-          type: 'voice',
-          createdAt: Date.now(),
-          updatedAt: Date.now(),
-        };
-        
-        tickets.push(ticket);
-        io.emit('ticketCreated', ticket);
-        sendSupportEmbed(user, ticket.id);
-  
-        const dmEmbed = new EmbedBuilder()
-          .setColor(0xFFA500)
-          .setTitle('🚨 | تأكيد طلب الدعم')
-          .setDescription(`مرحباً بك <@${user.id}>، لقد تم استلام طلبك وبانتظار الموظف.\nنشكرك على صبرك.`)
-          .setTimestamp();
-  
-        const dmRow = new ActionRowBuilder<ButtonBuilder>()
-          .addComponents(
-            new ButtonBuilder()
-              .setCustomId(`notify:${ticket.id}`)
-              .setLabel('تنبيه الإدارة')
-              .setEmoji('🔔')
-              .setStyle(ButtonStyle.Primary),
-          );
-  
-        user.send({ embeds: [dmEmbed], components: [dmRow] }).catch(() => {});
-        playWelcomeMessage(botConfig.voiceChannelId, botConfig.guildId, user.username);
-      }
-  
-      if (oldState.channelId === botConfig.voiceChannelId && newState.channelId !== botConfig.voiceChannelId) {
-        tickets.forEach(t => {
-          if (t.userId === userId && t.type === 'voice' && t.status === 'waiting') {
-            t.status = 'resolved';
-            t.updatedAt = Date.now();
-            io.emit('ticketUpdated', t);
-          }
-        });
-      }
-    });
-  
-    client.on(Events.InteractionCreate, async (interaction) => {
-      if (interaction.isButton()) {
-        const [action, targetId] = interaction.customId.split(':');
-  
-        if (action === 'status') {
-          IS_SUPPORT_OPEN = (targetId === 'open');
-          
-          if (botConfig.statusLogChannelId) {
-            const logChannel = client.channels.cache.get(botConfig.statusLogChannelId) as TextChannel;
-            if (logChannel) {
-              const statusEmbed = new EmbedBuilder()
-                .setTitle(IS_SUPPORT_OPEN ? '✅ تم فتح الدعم الفني' : '❌ تم إغلاق الدعم الفني')
-                .setDescription(IS_SUPPORT_OPEN ? 'يمكن للأعضاء الآن طلب الدعم الصوتي.' : 'تم إيقاف استقبال الطلبات حالياً.')
-                .setImage(IS_SUPPORT_OPEN ? botConfig.statusOpenImage : botConfig.statusClosedImage)
-                .setColor(IS_SUPPORT_OPEN ? 0x2ECC71 : 0xE74C3C)
-                .setTimestamp();
-              await logChannel.send({ embeds: [statusEmbed] }).catch(() => {});
-            }
-          }
-  
-          const embed = new EmbedBuilder()
-            .setTitle('⚙️ لوحة التحكم في حالة الدعم')
-            .setDescription(`الحالة الحالية: **${IS_SUPPORT_OPEN ? '🟢 مفتوح' : '🔴 مغلق'}**\n\nإضغط على الأزرار أدناه لتغيير حالة استقبال طلبات الدعم.`)
-            .setColor(IS_SUPPORT_OPEN ? 0x2ECC71 : 0xE74C3C)
-            .setTimestamp();
-          const row = new ActionRowBuilder<ButtonBuilder>()
-            .addComponents(
-              new ButtonBuilder().setCustomId('status:open').setLabel('فتح الدعم').setEmoji('🔓').setStyle(ButtonStyle.Success).setDisabled(IS_SUPPORT_OPEN),
-              new ButtonBuilder().setCustomId('status:close').setLabel('إغلاق الدعم').setEmoji('🔒').setStyle(ButtonStyle.Danger).setDisabled(!IS_SUPPORT_OPEN),
-            );
-          return await interaction.update({ embeds: [embed], components: [row] });
-        }
-  
-        const ticketId = targetId;
-        const ticket = tickets.find(t => t.id === ticketId);
-        if (!ticket) return interaction.reply({ content: '❌ انتهت صلاحية هذه الجلسة.', ephemeral: true });
-  
-        if (action === 'notify') {
-          const targetChannel = botConfig.privateAlertChannelId || botConfig.logChannelId;
-          await sendSupportEmbed(interaction.user, ticket.id, targetChannel);
-          return interaction.reply({ content: '✅ تم تنبيه الإدارة بنجاح!', ephemeral: true });
-        }
-  
-        if (action === 'claim') {
-          if (ticket.status !== 'waiting') return interaction.reply({ content: 'تم قبول هذا الطلب بالفعل.', ephemeral: true });
-  
-          const guild = await client.guilds.fetch(botConfig.guildId);
-          const staffMember = await guild?.members.fetch(interaction.user.id);
-          const staffVoiceChannel = staffMember?.voice.channel;
-  
-          if (!staffVoiceChannel) return interaction.reply({ content: '❌ يجب أن تكون في قناة صوتية.', ephemeral: true });
-          
-          if (botConfig.supportCategoryId && staffVoiceChannel.parentId !== botConfig.supportCategoryId) {
-            return interaction.reply({ 
-              content: '❌ | يجب أن تكون في إحدى قنوات الدعم الصوتي لتقديم المساعدة.', 
-              ephemeral: true 
-            });
-          }
-  
-          ticket.status = 'in-progress';
-          ticket.updatedAt = Date.now();
-          io.emit('ticketUpdated', ticket);
-  
-          try {
-            const userMember = await guild?.members.fetch(ticket.userId);
-            if (userMember?.voice.channel) await userMember.voice.setChannel(staffVoiceChannel.id);
-          } catch (e) {}
-          
-          const embed = EmbedBuilder.from(interaction.message.embeds[0])
-            .setColor(0x3498DB)
-            .setFields(
-              { name: '⌛ | وقت الطلب : رقم التذكرة', value: `\`${ticket.id}\` | <t:${Math.floor(ticket.createdAt / 1000)}:t>`, inline: false },
-              { name: '🚦 | الحالة', value: `🔵 | تحت التنفيذ بواسطة <@${interaction.user.id}>`, inline: false }
-            );
-          const row = new ActionRowBuilder<ButtonBuilder>().addComponents(
-            new ButtonBuilder().setCustomId(`resolve:${ticketId}`).setLabel('إنهاء الجلسة').setEmoji('🏁').setStyle(ButtonStyle.Danger),
-          );
-          await interaction.update({ embeds: [embed], components: [row] });
-        } else if (action === 'resolve') {
-          ticket.status = 'resolved';
-          ticket.updatedAt = Date.now();
-          io.emit('ticketUpdated', ticket);
-  
-          if (botConfig.resolvedVoiceChannelId) {
-            try {
-              const guild = await client.guilds.fetch(botConfig.guildId);
-              const userMember = await guild?.members.fetch(ticket.userId);
-              if (userMember?.voice.channel) {
-                await userMember.voice.setChannel(botConfig.resolvedVoiceChannelId);
-              }
-            } catch (e) {}
-          }
-  
-          const embed = EmbedBuilder.from(interaction.message.embeds[0])
-            .setColor(0x2ECC71)
-            .setFields(
-              { name: '⌛ | وقت الطلب : رقم التذكرة', value: `\`${ticket.id}\` | <t:${Math.floor(ticket.createdAt / 1000)}:t>`, inline: false },
-              { name: '🚦 | الحالة', value: `✅ | تم حل الطلب بواسطة <@${interaction.user.id}>`, inline: false }
-            );
-          await interaction.update({ embeds: [embed], components: [] });
-        }
-      }
-    });
-  
-    client.on(Events.MessageCreate, async (message) => {
-      // Note: This requires MessageContent intent
-      if (message.content === '!setup-status' && message.member?.permissions.has(PermissionFlagsBits.Administrator)) {
-        await sendAdminControlPanel(message.channelId);
-        await message.delete().catch(() => {});
-      }
-    });
-
-    await client.login(token);
-    discordClient = client;
-    return client;
-  }
-
+function saveBots(bots: Bot[]) {
   try {
-    try {
-      console.log('Attempting login with all intents...');
-      await tryLogin(intentsWithPrivileged);
-    } catch (error: any) {
-      const msg = error.message || String(error);
-      if (error.code === 'DISALLOWED_INTENTS' || msg.includes('disallowed intents') || msg.includes('INTENTS_MISSING')) {
-        console.warn('Privileged intents disallowed. Retrying with minimal intents...');
-        if (discordClient) {
-          try { discordClient.destroy(); } catch (e) {}
-          discordClient = null;
-        }
-        await tryLogin(intentsMinimal);
-        console.log('Login successful with minimal intents.');
-      } else {
-        throw error;
-      }
-    }
-
-    const commands = [
-      new SlashCommandBuilder().setName('support').setDescription('Create a support request').addStringOption(opt => opt.setName('subject').setDescription('Reason').setRequired(true))
-    ].map(c => c.toJSON());
-    
-    // Try to register commands but don't crash if it fails
-    if (botConfig.clientId && botConfig.guildId && discordClient) {
-      try {
-        console.log('Registering commands with REST...');
-        const rest = new REST({ version: '10' }).setToken(token);
-        await rest.put(Routes.applicationGuildCommands(botConfig.clientId, botConfig.guildId), { body: commands });
-        console.log('Commands registered successfully.');
-      } catch (restError: any) {
-        console.warn('REST Command Registration failed, but bot is logged in:', restError);
-      }
-    }
-    
-    return { success: true };
-  } catch (error: any) {
-    console.error('Failed to initialize Discord bot:', error);
-    if (discordClient) {
-      try { discordClient.destroy(); } catch (e) {}
-      discordClient = null;
-    }
-    
-    let userFriendlyError = 'فشل تسجيل الدخول لأسباب فنية.';
-    let technicalDetail = error.message || String(error);
-
-    if (error.code === 'DISALLOWED_INTENTS' || technicalDetail.includes('disallowed intents')) {
-      userFriendlyError = 'يجب تفعيل خيارات Intents (Message Content Intent) من لوحة تحكم ديسكورد (Bot Section).';
-    } else if (error.message === 'INVALID_TOKEN' || technicalDetail.includes('An invalid token was provided')) {
-      userFriendlyError = 'التوكن المدخل غير صحيح. تأكد من نسخه بشكل كامل.';
-    } else if (technicalDetail.includes('not authorized')) {
-      userFriendlyError = 'خطأ في الصلاحيات: تأكد من Client ID و Guild ID بشكل صحيح.';
-    } else {
-      userFriendlyError = `فشل الاتصال: ${technicalDetail}`;
-    }
-    
-    return { success: false, error: userFriendlyError, detail: technicalDetail };
+    fs.writeFileSync(DB_PATH, JSON.stringify(bots, null, 2), "utf-8");
+  } catch (error) {
+    console.error("Failed to save bots database", error);
   }
 }
 
-io.on('connection', (socket) => {
-  console.log('Dashboard connected:', socket.id);
-  
-  // Send current tickets on connect
-  socket.emit('initialTickets', tickets);
+let bots = loadBots();
 
-  socket.on('resolveTicket', (ticketId: string) => {
-    const ticket = tickets.find(t => t.id === ticketId);
-    if (ticket) {
-      ticket.status = 'resolved';
-      ticket.updatedAt = Date.now();
-      io.emit('ticketUpdated', ticket);
-      
-      // Optionally notify user in Discord
-      if (discordClient) {
-        // Find user or channel to notify...
+// Periodically simulate bot execution metrics (noise simulation for real dashboard look)
+setInterval(() => {
+  let changed = false;
+  bots = bots.map(bot => {
+    if (bot.status === "online") {
+      changed = true;
+      const cpuDelta = (Math.random() - 0.5) * 0.4;
+      const memDelta = (Math.random() - 0.5) * 0.2;
+      const pingDelta = Math.round((Math.random() - 0.5) * 4);
+
+      // Random logs simulation occasionally (10% chance)
+      let botLogs = [...bot.logs];
+      if (Math.random() < 0.08) {
+        const timestamp = new Date().toISOString();
+        const logsTemplates = [
+          { type: "info" as const, text: `[SYSTEM] RAM utilization: ${bot.stats.memory.toFixed(1)} MB` },
+          { type: "discord" as const, text: `[DISCORD] Heartbeat acknowledged (${Math.max(10, bot.stats.ping)}ms)` },
+          { type: "info" as const, text: "[SYSTEM] Garbage collection executed successfully" },
+          { type: "discord" as const, text: `[DISCORD] Shard 0: Gateway websocket connection is healthy` }
+        ];
+        const chosenLog = logsTemplates[Math.floor(Math.random() * logsTemplates.length)];
+        botLogs.push({ timestamp, ...chosenLog });
+        if (botLogs.length > 50) botLogs.shift(); // Keep logs size in check
       }
+
+      return {
+        ...bot,
+        logs: botLogs,
+        stats: {
+          cpu: Math.max(0.1, Math.min(10.0, bot.stats.cpu + cpuDelta)),
+          memory: Math.max(15, Math.min(256, bot.stats.memory + memDelta)),
+          uptime: bot.stats.uptime + 10,
+          ping: Math.max(5, Math.min(150, bot.stats.ping + pingDelta))
+        }
+      };
     }
+    return bot;
   });
 
-  socket.on('claimTicket', (ticketId: string) => {
-    const ticket = tickets.find(t => t.id === ticketId);
-    if (ticket) {
-      ticket.status = 'in-progress';
-      ticket.updatedAt = Date.now();
-      io.emit('ticketUpdated', ticket);
+  if (changed) {
+    saveBots(bots);
+  }
+}, 10000);
+
+// --- REST API ENDPOINTS ---
+
+// Get all bots
+app.get("/api/bots", (req, res) => {
+  res.json(bots.map(b => ({
+    id: b.id,
+    name: b.name,
+    avatar: b.avatar,
+    status: b.status,
+    prefix: b.prefix,
+    stats: b.stats
+  })));
+});
+
+// Get bot details
+app.get("/api/bots/:id", (req, res) => {
+  const bot = bots.find(b => b.id === req.params.id);
+  if (!bot) {
+    return res.status(404).json({ error: "Bot not found" });
+  }
+  res.json(bot);
+});
+
+// Create new bot
+app.post("/api/bots", (req, res) => {
+  const { name, prefix, avatar, files } = req.body;
+  if (!name || !prefix) {
+    return res.status(400).json({ error: "Name and prefix are required" });
+  }
+
+  const defaultAvatar = avatar || `https://api.dicebear.com/7.x/bottts/svg?seed=${encodeURIComponent(name)}`;
+  const botId = `bot-${Date.now()}`;
+  const token = `MTEx${Math.random().toString(36).substring(2, 8).toUpperCase()}NDI${Math.random().toString(36).substring(2, 10).toUpperCase()}.${Math.random().toString(36).substring(2, 8).toUpperCase()}.${Math.random().toString(36).substring(2, 20).toUpperCase()}`;
+
+  // If the user uploaded files, we can use them directly or fall back to defaults
+  const botFiles: Record<string, string> = {};
+  
+  if (files && typeof files === "object" && Object.keys(files).length > 0) {
+    Object.assign(botFiles, files);
+    
+    // Ensure .env is present
+    if (!botFiles[".env"]) {
+      botFiles[".env"] = `DISCORD_TOKEN=${token}\nPREFIX=${prefix}\nPORT=8080`;
     }
-  });
+    // Ensure package.json is present
+    if (!botFiles["package.json"]) {
+      botFiles["package.json"] = `{
+  "name": "${name.toLowerCase().replace(/\s+/g, "-")}",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "discord.js": "^14.14.1"
+  }
+}`;
+    }
+  } else {
+    // Standard template
+    botFiles["index.js"] = `/**
+ * ${name} - Main Discord Bot Entry File
+ * Built with discord.js v14
+ */
+
+const { Client, GatewayIntentBits } = require('discord.js');
+const client = new Client({ intents: [GatewayIntentBits.Guilds, GatewayIntentBits.GuildMessages, GatewayIntentBits.MessageContent] });
+const commands = require('./commands.js');
+
+client.on('ready', () => {
+  console.log(\`Logged in as \${client.user.tag}!\`);
 });
 
-// --- API Routes ---
-app.get("/api/status", (req, res) => {
-  res.json({
-    running: !!discordClient?.isReady(),
-    username: discordClient?.user?.tag || ''
-  });
+client.on('messageCreate', async (message) => {
+  if (message.author.bot) return;
+
+  const prefix = process.env.PREFIX || '${prefix}';
+  if (!message.content.startsWith(prefix)) return;
+
+  const args = message.content.slice(prefix.length).trim().split(/ +/);
+  const commandName = args.shift().toLowerCase();
+
+  console.log(\`[DISCORD] Executed command: \${commandName} by \${message.author.username}\`);
+
+  if (commands[commandName]) {
+    try {
+      await commands[commandName](message, args);
+    } catch (error) {
+      console.error(\`[ERROR] Failed to run command: \${commandName}\`, error);
+      message.reply('Sorry, there was an error executing that command!');
+    }
+  }
 });
 
-app.get("/api/config", (req, res) => {
-  res.json(botConfig);
+client.login(process.env.DISCORD_TOKEN);`;
+
+    botFiles["commands.js"] = `/**
+ * Bot Command Handler
+ */
+
+module.exports = {
+  ping: async (message, args) => {
+    await message.reply('🏓 Pong!');
+  },
+
+  help: async (message, args) => {
+    await message.reply('**Commands:**\\n• \`ping\`\\n• \`hello\`');
+  },
+
+  hello: async (message, args) => {
+    await message.reply(\`Hello, \${message.author.username}! 👋\`);
+  }
+};`;
+
+    botFiles["package.json"] = `{
+  "name": "${name.toLowerCase().replace(/\s+/g, "-")}",
+  "version": "1.0.0",
+  "main": "index.js",
+  "dependencies": {
+    "discord.js": "^14.14.1"
+  }
+}`;
+
+    botFiles[".env"] = `DISCORD_TOKEN=${token}\nPREFIX=${prefix}`;
+  }
+
+  const newBot: Bot = {
+    id: botId,
+    name,
+    avatar: defaultAvatar,
+    token,
+    prefix,
+    status: "offline",
+    env: {
+      "DISCORD_TOKEN": token,
+      "PREFIX": prefix
+    },
+    files: botFiles,
+    logs: [
+      { timestamp: new Date().toISOString(), type: "info", text: "Bot workspace initialized." },
+      { timestamp: new Date().toISOString(), type: "success", text: "Ready to deploy files. Press Start to boot the bot!" }
+    ],
+    sandboxMessages: [
+      { id: "msg-init-1", author: "System", avatar: "https://api.dicebear.com/7.x/identicon/svg?seed=system", content: "👋 Welcome to the Bot Sandbox. Start the bot and send messages using the prefix to test commands!", timestamp: new Date().toISOString(), isBot: true }
+    ],
+    stats: {
+      cpu: 0,
+      memory: 0,
+      uptime: 0,
+      ping: 0
+    }
+  };
+
+  bots.push(newBot);
+  saveBots(bots);
+  res.status(201).json(newBot);
 });
 
-app.post("/api/config", (req, res) => {
-  botConfig = { ...botConfig, ...req.body };
-  saveConfig();
+// Delete bot
+app.delete("/api/bots/:id", (req, res) => {
+  const index = bots.findIndex(b => b.id === req.params.id);
+  if (index === -1) {
+    return res.status(404).json({ error: "Bot not found" });
+  }
+  bots.splice(index, 1);
+  saveBots(bots);
   res.json({ success: true });
 });
 
-app.post("/api/trigger-setup", async (req, res) => {
-  if (!discordClient || !discordClient.isReady()) {
-    return res.status(400).json({ success: false, error: 'البوت غير متصل حالياً' });
+// Start Bot
+app.post("/api/bots/:id/start", (req, res) => {
+  const botIndex = bots.findIndex(b => b.id === req.params.id);
+  if (botIndex === -1) {
+    return res.status(404).json({ error: "Bot not found" });
   }
 
-  const { channelId } = req.body;
-  if (!channelId) return res.status(400).json({ success: false, error: 'يجب تحديد معرف القناة' });
+  const bot = bots[botIndex];
+  if (bot.status === "online") {
+    return res.json({ success: true, message: "Bot already running" });
+  }
+
+  bot.status = "online";
+  bot.stats = {
+    cpu: 1.2,
+    memory: 38.5,
+    uptime: 0,
+    ping: 28
+  };
+
+  bot.logs.push(
+    { timestamp: new Date().toISOString(), type: "info", text: "Booting Discord Bot container..." },
+    { timestamp: new Date(Date.now() + 500).toISOString(), type: "info", text: "Resolving dependencies from package.json..." },
+    { timestamp: new Date(Date.now() + 1000).toISOString(), type: "success", text: "Successfully linked packages (discord.js resolved)" },
+    { timestamp: new Date(Date.now() + 1200).toISOString(), type: "info", text: "Loaded environment variables from .env" },
+    { timestamp: new Date(Date.now() + 1500).toISOString(), type: "discord", text: "[DISCORD] Connecting to Discord Gateway Websocket..." },
+    { timestamp: new Date(Date.now() + 2000).toISOString(), type: "success", text: `[DISCORD] Ready! Logged in as ${bot.name}#${Math.floor(1000 + Math.random() * 9000)}` }
+  );
+
+  bots[botIndex] = bot;
+  saveBots(bots);
+  res.json(bot);
+});
+
+// Stop Bot
+app.post("/api/bots/:id/stop", (req, res) => {
+  const botIndex = bots.findIndex(b => b.id === req.params.id);
+  if (botIndex === -1) {
+    return res.status(404).json({ error: "Bot not found" });
+  }
+
+  const bot = bots[botIndex];
+  bot.status = "offline";
+  bot.stats = { cpu: 0, memory: 0, uptime: 0, ping: 0 };
+  bot.logs.push(
+    { timestamp: new Date().toISOString(), type: "warn", text: "Received termination signal (SIGTERM)." },
+    { timestamp: new Date(Date.now() + 400).toISOString(), type: "info", text: "[DISCORD] Disconnected gracefully from Discord gateway." },
+    { timestamp: new Date(Date.now() + 800).toISOString(), type: "warn", text: "Process terminated with exit code 0." }
+  );
+
+  bots[botIndex] = bot;
+  saveBots(bots);
+  res.json(bot);
+});
+
+// Save / Update Bot File
+app.post("/api/bots/:id/files", (req, res) => {
+  const { fileName, content } = req.body;
+  if (!fileName) {
+    return res.status(400).json({ error: "File name is required" });
+  }
+
+  const botIndex = bots.findIndex(b => b.id === req.params.id);
+  if (botIndex === -1) {
+    return res.status(404).json({ error: "Bot not found" });
+  }
+
+  const bot = bots[botIndex];
+  bot.files[fileName] = content;
+
+  // Sync token and prefix if edits happened directly to .env
+  if (fileName === ".env") {
+    const lines = content.split("\n");
+    lines.forEach((line: string) => {
+      const parts = line.split("=");
+      if (parts.length >= 2) {
+        const key = parts[0].trim();
+        const value = parts.slice(1).join("=").trim();
+        if (key === "PREFIX") {
+          bot.prefix = value;
+        } else if (key === "DISCORD_TOKEN") {
+          bot.token = value;
+        }
+      }
+    });
+  }
+
+  bot.logs.push({
+    timestamp: new Date().toISOString(),
+    type: "info",
+    text: `[SYSTEM] Saved file: ${fileName}`
+  });
+
+  bots[botIndex] = bot;
+  saveBots(bots);
+  res.json(bot);
+});
+
+// Delete Bot File
+app.delete("/api/bots/:id/files", (req, res) => {
+  const { fileName } = req.body;
+  if (!fileName) {
+    return res.status(400).json({ error: "File name is required" });
+  }
+
+  const botIndex = bots.findIndex(b => b.id === req.params.id);
+  if (botIndex === -1) {
+    return res.status(404).json({ error: "Bot not found" });
+  }
+
+  const bot = bots[botIndex];
+  if (fileName === "index.js") {
+    return res.status(400).json({ error: "Cannot delete core index.js entry point" });
+  }
+
+  delete bot.files[fileName];
+  bot.logs.push({
+    timestamp: new Date().toISOString(),
+    type: "warn",
+    text: `[SYSTEM] Deleted file: ${fileName}`
+  });
+
+  bots[botIndex] = bot;
+  saveBots(bots);
+  res.json(bot);
+});
+
+// Sandbox Interaction Simulation
+app.post("/api/bots/:id/sandbox", async (req, res) => {
+  const { author, content } = req.body;
+  if (!content) {
+    return res.status(400).json({ error: "Content is required" });
+  }
+
+  const botIndex = bots.findIndex(b => b.id === req.params.id);
+  if (botIndex === -1) {
+    return res.status(404).json({ error: "Bot not found" });
+  }
+
+  const bot = bots[botIndex];
+  const userMsg: SandboxMessage = {
+    id: `msg-${Date.now()}-user`,
+    author: author || "Noman",
+    avatar: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=100&auto=format&fit=crop&q=60",
+    content,
+    timestamp: new Date().toISOString(),
+    isBot: false
+  };
+
+  bot.sandboxMessages.push(userMsg);
+  if (bot.sandboxMessages.length > 50) bot.sandboxMessages.shift();
+
+  // If the bot is offline, it can't reply
+  if (bot.status !== "online") {
+    bot.sandboxMessages.push({
+      id: `msg-${Date.now()}-offline`,
+      author: "System",
+      avatar: "https://api.dicebear.com/7.x/identicon/svg?seed=system",
+      content: "⚠️ Bot is currently offline. Start the bot from the dashboard to interact with it.",
+      timestamp: new Date().toISOString(),
+      isBot: true
+    });
+    bots[botIndex] = bot;
+    saveBots(bots);
+    return res.json(bot);
+  }
+
+  // Trigger Discord Event Log
+  bot.logs.push({
+    timestamp: new Date().toISOString(),
+    type: "discord",
+    text: `[DISCORD] Message from ${userMsg.author}: "${content}"`
+  });
+
+  // Evaluate command response
+  let responseText = "";
+  const prefix = bot.prefix || "!";
+
+  if (content.startsWith(prefix)) {
+    const fullCmd = content.slice(prefix.length).trim();
+    const args = fullCmd.split(/ +/);
+    const commandName = args.shift().toLowerCase();
+
+    // Check files to see if we can extract custom reply
+    let commandsCode = bot.files["commands.js"] || "";
+    let replyMatched = false;
+
+    // A simple parse of the user's custom commands
+    // Try to matches commandName inside the text
+    // E.g. find commandName as a key in the module.exports dictionary
+    const regexCmd = new RegExp(`['"]?${commandName}['"]?\\s*:\\s*(?:async\\s*)?\\((?:message|msg|e)[^\\)]*\\)\\s*=>\\s*\\{([^\\}]*)\\}`, "s");
+    const match = commandsCode.match(regexCmd);
+
+    if (match) {
+      const codeBlock = match[1];
+      // Search for `.reply('...')` or `.reply("...")` or `.reply(\`...\`)` inside the code block
+      const replyMatch = codeBlock.match(/reply\(\s*['"`]([^'`"]*)['"`]\s*\)/);
+      if (replyMatch) {
+        responseText = replyMatch[1].replace(/\\n/g, "\n");
+        replyMatched = true;
+      }
+    }
+
+    if (!replyMatched) {
+      // General fallbacks if it's one of our seed commands
+      if (commandName === "ping") {
+        responseText = "🏓 Pong! (Simulated latency: " + bot.stats.ping + "ms)";
+      } else if (commandName === "help") {
+        responseText = `**Commands list for ${bot.name}:**\n` +
+          Object.keys(bot.files).map(f => {
+            if (f === "commands.js") {
+              // Try to list matching lines like key: async (message...
+              const fileContent = bot.files[f];
+              const matches = [...fileContent.matchAll(/([a-zA-Z0-9_]+)\s*:\s*(?:async\s*)?\(/g)];
+              if (matches.length > 0) {
+                return matches.map(m => `• \`${prefix}${m[1]}\``).join("\n");
+              }
+            }
+            return "";
+          }).filter(Boolean).join("\n") || `• \`${prefix}ping\`\n• \`${prefix}help\``;
+      } else if (commandName === "hello") {
+        responseText = `Hello, ${userMsg.author}! 👋 Greetings from ${bot.name}!`;
+      } else if (commandName === "server") {
+        responseText = `🏰 **Server:** Bot Playground\n👥 **Users:** 1\n⚡ **Hosting:** Premium Node Sandbox`;
+      } else if (commandName === "ai") {
+        const query = args.join(" ");
+        if (!query) {
+          responseText = "Please provide an instruction for my AI brain! E.g. `!ai write a poem`";
+        } else if (ai) {
+          try {
+            // Act as the running bot using Gemini!
+            const prompt = `You are a Discord Bot named "${bot.name}" running in a hosting panel. A user named "${userMsg.author}" sent you this message: "${query}". Respond as the Discord Bot in character, keep it relatively short (under 3 sentences) suitable for a Discord reply.`;
+            const geminiRes = await ai.models.generateContent({
+              model: "gemini-3.5-flash",
+              contents: prompt
+            });
+            responseText = geminiRes.text || "BEEP BOOP! System processor loaded.";
+          } catch (e: any) {
+            responseText = `🤖 [AI Module error]: Failed to invoke Gemini model: ${e.message}`;
+          }
+        } else {
+          responseText = "🤖 *AI logic module offline. Configure your GEMINI_API_KEY to activate bot intelligence!*";
+        }
+      } else {
+        responseText = `⚠️ Command \`${prefix}${commandName}\` is not implemented in commands.js. Write it in the editor, and I will be able to run it!`;
+      }
+    }
+  } else {
+    // Regular conversation - if user is just chatting, let Gemini generate a smart chat response if key exists
+    if (ai) {
+      try {
+        const prompt = `You are a Discord Bot named "${bot.name}" running in a hosting panel. A user named "${userMsg.author}" is chatting casually without a prefix: "${content}". Reply back with a short, fun, fitting Discord Bot response.`;
+        const geminiRes = await ai.models.generateContent({
+          model: "gemini-3.5-flash",
+          contents: prompt
+        });
+        responseText = geminiRes.text || "🤖 I heard you!";
+      } catch (e) {
+        responseText = "🤖 *Beep boop! I am listening.*";
+      }
+    } else {
+      responseText = `🤖 *I only respond to commands starting with "${prefix}" or you can configure GEMINI_API_KEY to enable smart casual chats!*`;
+    }
+  }
+
+  // Record bot response in logs & message list
+  const botMsg: SandboxMessage = {
+    id: `msg-${Date.now()}-bot`,
+    author: bot.name,
+    avatar: bot.avatar,
+    content: responseText,
+    timestamp: new Date().toISOString(),
+    isBot: true
+  };
+
+  bot.sandboxMessages.push(botMsg);
+  if (bot.sandboxMessages.length > 50) bot.sandboxMessages.shift();
+
+  bot.logs.push({
+    timestamp: new Date().toISOString(),
+    type: "success",
+    text: `[BOT] Sent response in sandbox chat: "${responseText.substring(0, 40)}${responseText.length > 40 ? "..." : ""}"`
+  });
+
+  bots[botIndex] = bot;
+  saveBots(bots);
+  res.json(bot);
+});
+
+// Gemini-powered Bot Helper / Debugger / Generator
+app.post("/api/bots/:id/ai-helper", async (req, res) => {
+  const { fileToAnalyze, action, instructions } = req.body;
+  const botIndex = bots.findIndex(b => b.id === req.params.id);
+
+  if (botIndex === -1) {
+    return res.status(404).json({ error: "Bot not found" });
+  }
+
+  if (!ai) {
+    return res.status(400).json({ error: "AI assistant module offline. Please configure GEMINI_API_KEY in secrets to activate." });
+  }
+
+  const bot = bots[botIndex];
+  const code = bot.files[fileToAnalyze] || "";
+
+  let prompt = "";
+  if (action === "debug") {
+    prompt = `You are an expert Discord Bot developer and system reliability engineer.
+Review the following code file "${fileToAnalyze}" from the bot "${bot.name}":
+
+\`\`\`javascript
+${code}
+\`\`\`
+
+Identify any bugs, syntax errors, legacy discord.js practices, or potential crashes.
+Provide a clear, brief diagnostic analysis (in Arabic/Arabic-friendly explanations if appropriate, or high-quality English with simple style) and output the CORRECTED, fully complete file in a JSON block matching this schema:
+{
+  "diagnostic": "Short bullet list explaining errors found or why it is healthy.",
+  "correctedCode": "The full complete code with fixes applied"
+}`;
+  } else if (action === "generate-command") {
+    prompt = `You are an expert Discord Bot developer.
+The user wants to add a new command to their bot "${bot.name}".
+Their instructions: "${instructions}"
+
+Here is their current "commands.js" file:
+\`\`\`javascript
+${code}
+\`\`\`
+
+Generate the updated "commands.js" file with the new command added. Make sure it follows the exact same style (e.g. module.exports = { ... }) and contains all existing commands.
+Return the result in a JSON block matching this schema:
+{
+  "diagnostic": "Short explanation of the command you added and how to trigger it.",
+  "correctedCode": "The complete, valid commands.js file contents containing the new command and all previous commands."
+}`;
+  }
 
   try {
-    await sendAdminControlPanel(channelId);
-    res.json({ success: true });
+    const response = await ai.models.generateContent({
+      model: "gemini-3.5-flash",
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        responseSchema: {
+          type: Type.OBJECT,
+          properties: {
+            diagnostic: { type: Type.STRING },
+            correctedCode: { type: Type.STRING }
+          },
+          required: ["diagnostic", "correctedCode"]
+        }
+      }
+    });
+
+    const result = JSON.parse(response.text || "{}");
+    res.json(result);
   } catch (error: any) {
-    res.status(500).json({ success: false, error: error.message });
+    console.error("AI Helper error:", error);
+    res.status(500).json({ error: error.message || "Failed to call Gemini API" });
   }
 });
 
-app.post("/api/start-bot", async (req, res) => {
-  const { token } = req.body;
-  if (!token) return res.status(400).json({ success: false, error: 'يجب إدخال التوكن أولاً' });
-  
-  console.log('Attempting to start bot with provided token...');
-  const result = await setupDiscordBot(token);
-  if (result.success) {
-    botConfig.token = token;
-    saveConfig();
-    res.json({ success: true, status: { running: true, username: discordClient?.user?.tag } });
-  } else {
-    res.status(500).json({ success: false, error: result.error });
-  }
-});
+// --- CLIENT ROUTING & MIDDLEWARE ---
 
-app.post("/api/stop-bot", (req, res) => {
-  if (discordClient) {
-    discordClient.destroy();
-    discordClient = null;
-    res.json({ success: true, status: { running: false, username: '' } });
-  } else {
-    res.json({ success: true, status: { running: false, username: '' } });
-  }
-});
-
-app.get("/api/tickets", (req, res) => {
-  res.json(tickets);
-});
-
-// --- Vite Middleware & Startup ---
+// Vite middleware for development
 async function startServer() {
   if (process.env.NODE_ENV !== "production") {
     const vite = await createViteServer({
       server: { middlewareMode: true },
-      appType: "spa",
+      appType: "spa"
     });
     app.use(vite.middlewares);
   } else {
@@ -613,10 +805,8 @@ async function startServer() {
     });
   }
 
-  httpServer.listen(PORT, "0.0.0.0", () => {
-    console.log(`Server running at http://localhost:${PORT}`);
-    // Start bot in background after server is up
-    setupDiscordBot().catch(e => console.error('Initial bot setup failed:', e));
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Server running on http://0.0.0.0:${PORT}`);
   });
 }
 
